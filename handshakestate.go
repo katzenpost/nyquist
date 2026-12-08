@@ -39,10 +39,12 @@ import (
 
 	"github.com/katzenpost/hpqc/kem"
 	"github.com/katzenpost/hpqc/kem/schemes"
+	"github.com/katzenpost/hpqc/util"
 
 	"github.com/katzenpost/nyquist/cipher"
 	"github.com/katzenpost/nyquist/dh"
 	"github.com/katzenpost/nyquist/hash"
+	nyquistKem "github.com/katzenpost/nyquist/kem"
 	"github.com/katzenpost/nyquist/pattern"
 	"github.com/katzenpost/nyquist/seec"
 )
@@ -65,6 +67,9 @@ var (
 
 	errMissingPSK = errors.New("nyquist/New: missing or excessive PreSharedKey(s)")
 	errBadPSK     = errors.New("nyquist/New: malformed PreSharedKey(s)")
+
+	errAmbiguousStaticKEM = errors.New("nyquist/New: both KEM LocalStatic and LocalStaticDecapsulator set")
+	errStaticKEMNoPublic  = errors.New("nyquist/New: KEM LocalStaticDecapsulator has no public key")
 )
 
 // Protocol is a the protocol to be used with a handshake.
@@ -200,11 +205,54 @@ type DHConfig struct {
 	Observer HandshakeObserverDH
 }
 
+// StaticKEM is a KEM static key (`s`) whose private operation is performed
+// by an opaque holder, such as an agent or an HSM, instead of by a
+// kem.PrivateKey held in process.  A KEM handshake only ever asks the
+// local static key for its public key, and to decapsulate the ciphertext
+// received in a `skem` token.
+type StaticKEM interface {
+	// Public returns the static public key.
+	Public() kem.PublicKey
+
+	// Decapsulate returns the shared secret encapsulated in ct.  ct has
+	// already been checked to be exactly `CiphertextSize()` bytes.
+	Decapsulate(ct []byte) ([]byte, error)
+}
+
+// StaticKEMFromPrivateKey returns the StaticKEM that performs the static
+// key operations with the in-process private key.  It is what a handshake
+// uses when `KEMConfig.LocalStatic` is set.
+func StaticKEMFromPrivateKey(priv kem.PrivateKey) StaticKEM {
+	return &privateKeyStaticKEM{priv: priv}
+}
+
+type privateKeyStaticKEM struct {
+	priv kem.PrivateKey
+}
+
+func (s *privateKeyStaticKEM) Public() kem.PublicKey {
+	return s.priv.Public()
+}
+
+func (s *privateKeyStaticKEM) Decapsulate(ct []byte) ([]byte, error) {
+	return nyquistKem.Dec(s.priv, ct)
+}
+
 // KEMConfig is the Key Encapsuation Mechanism (KEM) key configuration
 // of a handshake.
 type KEMConfig struct {
 	// LocalStatic is the local static keypair, if any (`s`).
+	//
+	// At most one of LocalStatic and LocalStaticDecapsulator may be set.
 	LocalStatic kem.PrivateKey
+
+	// LocalStaticDecapsulator is the local static key (`s`), if any,
+	// when its private operation is delegated to an external holder.
+	// The handshake is unchanged on the wire; the holder is asked for
+	// its public key, and to decapsulate the `skem` ciphertext.
+	//
+	// At most one of LocalStatic and LocalStaticDecapsulator may be set.
+	LocalStaticDecapsulator StaticKEM
 
 	// LocalEphemeral is the local ephemeral keypair, if any (`e`).
 	LocalEphemeral kem.PrivateKey
@@ -250,6 +298,17 @@ type HandshakeStatus struct {
 	// HandshakeHash is the handshake hash (`h`).  This field is only set
 	// once the handshake is completed.
 	HandshakeHash []byte
+
+	// SplitKeys is the pair of cipher keys (`k1`, `k2`) that `Split()`
+	// derived and `CipherStates` were initialized with, for callers that
+	// need to derive further keys from the handshake output (for example
+	// per-stream keys on a multiplexed transport).  This field is only
+	// set once the handshake is completed, and for one-way patterns the
+	// second key is nil, mirroring `CipherStates`.
+	//
+	// Warning: It is the caller's responsibility to sanitize these keys
+	// if desired.
+	SplitKeys [2][]byte
 }
 
 // DHStatus is the Diffie-Hellman (DH) status of a handshake.
@@ -323,7 +382,7 @@ type HandshakeState struct {
 
 	dh *dhState
 
-	kem     *kemState
+	kem     *kemState // kem.s is the StaticKEM, see NewHandshake.
 	genRand seec.GenRand
 
 	ss *SymmetricState
@@ -350,7 +409,7 @@ type dhState struct {
 type kemState struct {
 	impl kem.Scheme
 
-	s  kem.PrivateKey
+	s  StaticKEM
 	e  kem.PrivateKey
 	rs kem.PublicKey
 	re kem.PublicKey
@@ -399,9 +458,10 @@ func (hs *HandshakeState) Reset() {
 		// so a memory-zeroing drop would need an hpqc-level primitive;
 		// dropping the reference is the strongest action available
 		// here.
-		if hs.kem.s != nil && hs.kem.s != hs.cfg.KEM.LocalStatic {
-			hs.kem.s = nil
-		}
+		// The static is always the config's (LocalStatic, through its
+		// StaticKEM adapter, or LocalStaticDecapsulator); dropping the
+		// reference never discards anything the caller does not hold.
+		hs.kem.s = nil
 		if hs.kem.e != nil && hs.kem.e != hs.cfg.KEM.LocalEphemeral {
 			hs.kem.e = nil
 		}
@@ -454,12 +514,15 @@ func (hs *HandshakeState) onDone(dst []byte) ([]byte, error) {
 	}
 
 	hs.status.Err = ErrDone
-	cs1, cs2 := hs.ss.Split()
+	cs1, cs2, k1, k2 := hs.ss.split()
 	if hs.cfg.Protocol.Pattern.IsOneWay() {
 		cs2.Reset()
 		cs2 = nil
+		util.ExplicitBzero(k2)
+		k2 = nil
 	}
 	hs.status.CipherStates = []*CipherState{cs1, cs2}
+	hs.status.SplitKeys = [2][]byte{k1, k2}
 	hs.status.HandshakeHash = hs.ss.GetHandshakeHash()
 
 	// This will end up being called redundantly if the developer has any
@@ -699,7 +762,17 @@ func NewHandshake(cfg *HandshakeConfig) (*HandshakeState, error) {
 		hs.status.KEM = &KEMStatus{}
 		var genKey seec.GenKey
 		if kemCfg := cfg.KEM; kemCfg != nil {
-			hs.kem.s = kemCfg.LocalStatic
+			switch {
+			case kemCfg.LocalStatic != nil && kemCfg.LocalStaticDecapsulator != nil:
+				return nil, errAmbiguousStaticKEM
+			case kemCfg.LocalStatic != nil:
+				hs.kem.s = StaticKEMFromPrivateKey(kemCfg.LocalStatic)
+			case kemCfg.LocalStaticDecapsulator != nil:
+				if kemCfg.LocalStaticDecapsulator.Public() == nil {
+					return nil, errStaticKEMNoPublic
+				}
+				hs.kem.s = kemCfg.LocalStaticDecapsulator
+			}
 			hs.kem.e = kemCfg.LocalEphemeral
 			hs.kem.rs = kemCfg.RemoteStatic
 			hs.kem.re = kemCfg.RemoteEphemeral

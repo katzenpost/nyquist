@@ -196,7 +196,15 @@ func (hs *HandshakeState) onReadTokenSkem(payload []byte) []byte {
 		return nil
 	}
 
-	k, err := kem.Dec(hs.kem.s, ctBytes)
+	// The ciphertext length is checked here, rather than left to the
+	// StaticKEM, so a delegated static (agent, HSM) is only ever asked
+	// to decapsulate well-formed ciphertexts.
+	if len(ctBytes) != hs.kem.ctLen {
+		hs.status.Err = kem.ErrMalformedCiphertext
+		return nil
+	}
+
+	k, err := hs.kem.s.Decapsulate(ctBytes)
 	if err != nil {
 		hs.status.Err = err
 		return nil

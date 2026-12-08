@@ -21,6 +21,37 @@ https://github.com/katzenpost/hpqc
 
 hpqc is a powerful cryptography library with a secure KEM combiner, it let's you compose any number of KEMs together.
 
+**Fork additions**
+
+Beyond PQ Noise over hpqc, this fork adds a few things to the handshake
+API, none of which change the bytes on the wire:
+
+ * **Static KEM delegation.** `KEMConfig.LocalStaticDecapsulator` takes a
+   `StaticKEM` (`Public()` + `Decapsulate(ct)`) in place of
+   `KEMConfig.LocalStatic`, so the static KEM private key can live in an
+   agent or an HSM; the handshake only ever asks it for the public key and
+   to decapsulate the `skem` ciphertext (after checking its length).
+   Exactly one of the two fields may be set.  `StaticKEMFromPrivateKey`
+   is the adapter the handshake uses for an in-process `kem.PrivateKey`.
+   The DH side already supports this through the `dh.Keypair` interface.
+
+ * **Split keys.** `HandshakeStatus.SplitKeys` holds the `(k1, k2)` pair
+   that `Split()` derived and the returned `CipherStates` were keyed
+   with, for callers deriving further (e.g. per-stream) keys from the
+   handshake output.  `SymmetricState.SplitKeys()` is the underlying
+   accessor.
+
+ * **Deterministic KEM encapsulation.** `kem.Enc` draws the encapsulation
+   randomness from the handshake RNG (through the SEEC `GenRand`) when the
+   hpqc `kem.Scheme` implements the optional
+   `kem.DeterministicEncapsulator` interface
+   (`EncapsulateDeterministically(pk, seed)`), falling back to the
+   scheme's randomized `Encapsulate` otherwise.  As of hpqc v0.0.78 only
+   the standalone sntrup4591761 scheme implements it (the NIKE adapter's
+   method is a `not implemented` stub, which is detected and falls back;
+   the hybrid combiner does not implement it), so reproducible pqXX
+   transcripts for the hybrid schemes depend on a parallel hpqc change.
+
 
 **original README follows**
 

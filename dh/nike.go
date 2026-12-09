@@ -7,6 +7,7 @@ import (
 	"io"
 
 	"github.com/katzenpost/hpqc/nike"
+	"github.com/katzenpost/hpqc/util"
 )
 
 // FromNIKE returns a DH that wraps an hpqc nike.Scheme. This permits the
@@ -16,6 +17,9 @@ import (
 // DHLEN is taken from the scheme's public key size. The shared secret
 // returned by DH() is whatever the scheme's DeriveSecret returns; for a
 // hybrid NIKE this is the concatenation of each component's shared secret.
+//
+// As required by hpqc, a degenerate (all-zero) shared secret, as produced
+// for a low-order peer public key, is rejected with ErrDegenerateSecret.
 func FromNIKE(scheme nike.Scheme) DH {
 	return &nikeDH{scheme: scheme}
 }
@@ -89,7 +93,11 @@ func (kp *nikeKeypair) DH(publicKey PublicKey) ([]byte, error) {
 	if !ok {
 		return nil, ErrMismatchedPublicKey
 	}
-	return kp.scheme.DeriveSecret(kp.priv, pk.pub), nil
+	ss := kp.scheme.DeriveSecret(kp.priv, pk.pub)
+	if util.CtIsZero(ss) {
+		return nil, ErrDegenerateSecret
+	}
+	return ss, nil
 }
 
 type nikePublicKey struct {

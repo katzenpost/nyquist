@@ -37,6 +37,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/katzenpost/hpqc/util"
 	"gitlab.com/yawning/x448.git"
 	"golang.org/x/crypto/curve25519"
 )
@@ -53,6 +54,11 @@ var (
 	// ErrMismatchedPublicKey is the error returned when a public key for an
 	// unexpected algorithm is provided to a DH calculation.
 	ErrMismatchedPublicKey = errors.New("nyquist/dh: mismatched public key")
+
+	// ErrDegenerateSecret is the error returned when a DH calculation
+	// yields the all-zero shared secret, i.e. the peer supplied a
+	// low-order or otherwise degenerate public key.
+	ErrDegenerateSecret = errors.New("nyquist/dh: degenerate (all-zero) shared secret")
 
 	supportedDHs = map[string]DH{
 		"25519": X25519,
@@ -191,8 +197,9 @@ func (kp *Keypair25519) DH(publicKey PublicKey) ([]byte, error) {
 		return nil, ErrMismatchedPublicKey
 	}
 
-	// Note: This intentionally used the deprecated API, as per-the
-	// Noise specification (r34) 12.1:
+	// Note: This intentionally uses the deprecated API (which does not
+	// itself reject low-order points), as per-the Noise specification
+	// (r34) 12.1:
 	//
 	// > Invalid public key values will produce an output of all zeros.
 	// >
@@ -202,6 +209,13 @@ func (kp *Keypair25519) DH(publicKey PublicKey) ([]byte, error) {
 	// > allowed because it might match the behavior of some software.
 	var sharedSecret [32]byte
 	curve25519.ScalarMult(&sharedSecret, &kp.rawPrivateKey, &pubKey.rawPublicKey) //nolint:staticcheck
+
+	// Despite the above, the all-zeros output is rejected so that every DH
+	// (including FromNIKE) behaves identically, and so that interoperating
+	// implementations that reject it do not diverge.
+	if util.CtIsZero(sharedSecret[:]) {
+		return nil, ErrDegenerateSecret
+	}
 
 	return sharedSecret[:], nil
 }
@@ -325,6 +339,9 @@ func (kp *Keypair448) DH(publicKey PublicKey) ([]byte, error) {
 
 	var sharedSecret [56]byte
 	x448.ScalarMult(&sharedSecret, &kp.rawPrivateKey, &pubKey.rawPublicKey)
+	if util.CtIsZero(sharedSecret[:]) {
+		return nil, ErrDegenerateSecret
+	}
 
 	return sharedSecret[:], nil
 }

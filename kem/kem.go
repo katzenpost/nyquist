@@ -106,13 +106,12 @@ func Enc(genRand seec.GenRand, pubTo kem.PublicKey) ([]byte, []byte, error) {
 			return nil, nil, fmt.Errorf("nyquist/kem: failed to generate encapsulation seed: %w", err)
 		}
 		ct, ss, supported, err := encDeterministic(det, pubTo, seed)
-		if supported {
-			if err != nil {
-				return nil, nil, fmt.Errorf("nyquist/kem: failed to encapsulate: %w", err)
-			}
+		if supported && err == nil {
 			return ct, ss, nil
 		}
-		// Stub implementation, fall through to the randomized path.
+		// A stub that panics or returns an error (hpqc v0.0.96 adapters return
+		// "not implemented") means no deterministic support: use the
+		// randomized path, which reports any genuine error itself.
 	}
 
 	ct, ss, err := scheme.Encapsulate(pubTo)

@@ -172,17 +172,21 @@ func TestEncSeedSize(t *testing.T) {
 
 // Errors from a working deterministic encapsulator are propagated, not
 // mistaken for the stub.
-func TestEncDeterministicError(t *testing.T) {
+// A deterministic path that returns an error (hpqc v0.0.96 adapters return
+// "not implemented") falls back to randomized encapsulation.
+func TestEncDeterministicErrorFallsBack(t *testing.T) {
 	require := require.New(t)
 
-	errEncap := errors.New("encapsulation failed")
-	scheme := &seedRecorder{Scheme: sntrup.Scheme(), failWith: errEncap}
+	scheme := &seedRecorder{Scheme: sntrup.Scheme(), failWith: errors.New("not implemented")}
 	_, priv, err := scheme.GenerateKeyPair()
 	require.NoError(err)
 	pub := &rescopedPublicKey{PublicKey: priv.Public(), scheme: scheme}
 
-	_, _, err = Enc(seededGenRand(t, "encap"), pub)
-	require.ErrorIs(err, errEncap)
+	ct, ss, err := Enc(seededGenRand(t, "encap"), pub)
+	require.NoError(err)
+	got, err := Dec(priv, ct)
+	require.NoError(err)
+	require.Equal(ss, got)
 }
 
 // randomizedOnly hides the deterministic methods of the wrapped scheme.
@@ -226,3 +230,10 @@ type seedRecorderSizer struct {
 }
 
 func (s *seedRecorderSizer) EncapsulationSeedSize() int { return s.encapSeedSize }
+
+func (s *seedRecorder) Encapsulate(pk kem.PublicKey) ([]byte, []byte, error) {
+	if r, ok := pk.(*rescopedPublicKey); ok {
+		pk = r.PublicKey
+	}
+	return s.Scheme.Encapsulate(pk)
+}

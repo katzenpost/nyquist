@@ -39,7 +39,9 @@ import (
 
 	"github.com/katzenpost/hpqc/kem"
 	"github.com/katzenpost/hpqc/kem/adapter"
+	"github.com/katzenpost/hpqc/kem/combiner"
 	"github.com/katzenpost/hpqc/kem/sntrup"
+	"github.com/katzenpost/hpqc/kem/xwing"
 	"github.com/katzenpost/hpqc/nike/x25519"
 
 	"github.com/katzenpost/nyquist/seec"
@@ -94,20 +96,38 @@ func TestEncDeterministic(t *testing.T) {
 // hpqc's NIKE adapter satisfies DeterministicEncapsulator with a
 // `panic("not implemented")` stub; Enc must fall back to randomized
 // encapsulation rather than crash the handshake.
-func TestEncAdapterStubFallback(t *testing.T) {
+func TestEncAdapterDeterministic(t *testing.T) {
 	require := require.New(t)
 
 	scheme := adapter.FromNIKE(x25519.Scheme(rand.Reader))
-	_, ok := scheme.(DeterministicEncapsulator)
-	require.True(ok, "the adapter claims DeterministicEncapsulator")
+	pub, priv := GenerateKeypair(scheme, seededGenRand(t, "keypair"))
 
+	ct1, ss1, err := Enc(seededGenRand(t, "encap"), pub)
+	require.NoError(err)
+	ct2, ss2, err := Enc(seededGenRand(t, "encap"), pub)
+	require.NoError(err)
+	require.Equal(ct1, ct2, "same entropy, same ciphertext")
+	require.Equal(ss1, ss2)
+
+	ss, err := Dec(priv, ct1)
+	require.NoError(err)
+	require.Equal(ss1, ss)
+}
+
+// A scheme that reports an encapsulation seed size of 0 (here a combiner
+// with an X-Wing leg) encapsulates with its own randomness.
+func TestEncZeroSeedSizeIsRandomized(t *testing.T) {
+	require := require.New(t)
+
+	scheme, err := combiner.New("X25519-XWING", []kem.Scheme{adapter.FromNIKE(x25519.Scheme(rand.Reader)), xwing.Scheme()})
+	require.NoError(err)
 	pub, priv := GenerateKeypair(scheme, seededGenRand(t, "keypair"))
 
 	ct1, ss1, err := Enc(seededGenRand(t, "encap"), pub)
 	require.NoError(err)
 	ct2, _, err := Enc(seededGenRand(t, "encap"), pub)
 	require.NoError(err)
-	require.NotEqual(ct1, ct2, "the fallback is randomized")
+	require.NotEqual(ct1, ct2)
 
 	ss, err := Dec(priv, ct1)
 	require.NoError(err)

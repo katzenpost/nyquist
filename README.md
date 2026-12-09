@@ -45,12 +45,9 @@ API, none of which change the bytes on the wire:
    randomness from the handshake RNG (through the SEEC `GenRand`) when the
    hpqc `kem.Scheme` implements the optional
    `kem.DeterministicEncapsulator` interface
-   (`EncapsulateDeterministically(pk, seed)`), falling back to the
-   scheme's randomized `Encapsulate` otherwise.  As of hpqc v0.0.78 only
-   the standalone sntrup4591761 scheme implements it (the NIKE adapter's
-   method is a `not implemented` stub, which is detected and falls back;
-   the hybrid combiner does not implement it), so reproducible pqXX
-   transcripts for the hybrid schemes depend on a parallel hpqc change.
+   (`EncapsulateDeterministically(pk, seed)`).  A scheme without it, or
+   reporting an encapsulation seed size of 0, uses its own randomness.  Any
+   error from deterministic encapsulation is returned, never retried.
 
 
 **original README follows**

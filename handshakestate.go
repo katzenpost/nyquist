@@ -418,6 +418,17 @@ type kemState struct {
 	ctLen int
 }
 
+// HandshakeHash returns a copy of the current handshake hash `h`. Mid-handshake
+// it binds everything exchanged so far, which callers can use as a session
+// binding (for example when asking an agent to perform a static-key
+// operation). After completion it equals `HandshakeStatus.HandshakeHash`.
+func (hs *HandshakeState) HandshakeHash() []byte {
+	if hs.status.HandshakeHash != nil {
+		return append([]byte(nil), hs.status.HandshakeHash...)
+	}
+	return append([]byte(nil), hs.ss.h...)
+}
+
 // SymmetricState returns the HandshakeState's encapsulated SymmetricState.
 //
 // Warning: There should be no reason to call this, ever.

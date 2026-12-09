@@ -140,17 +140,41 @@ func (ss *SymmetricState) DecryptAndHash(dst, ciphertext []byte) ([]byte, error)
 
 // Split returns a pair of CipherState objects for encrypted transport messages.
 func (ss *SymmetricState) Split() (*CipherState, *CipherState) {
+	c1, c2, k1, k2 := ss.split()
+	util.ExplicitBzero(k1)
+	util.ExplicitBzero(k2)
+	return c1, c2
+}
+
+// SplitKeys returns the pair of cipher keys (`k1`, `k2`) that Split would
+// initialize its CipherStates with, without constructing the CipherStates.
+// The returned slices are owned by the caller.
+//
+// Warning: There should be no reason to call this directly; the handshake
+// exposes the keys as `HandshakeStatus.SplitKeys` once it completes.
+func (ss *SymmetricState) SplitKeys() ([]byte, []byte) {
 	tempK1, tempK2 := make([]byte, ss.hashLen), make([]byte, ss.hashLen)
 	defer util.ExplicitBzero(tempK1)
 	defer util.ExplicitBzero(tempK2)
 
 	ss.hkdfHash(nil, tempK1, tempK2)
 
-	c1, c2 := newCipherState(ss.cipher, ss.cs.maxMessageSize), newCipherState(ss.cipher, ss.cs.maxMessageSize)
-	c1.InitializeKey(truncateTo32BytesMax(tempK1))
-	c2.InitializeKey(truncateTo32BytesMax(tempK2))
+	k1 := append([]byte(nil), truncateTo32BytesMax(tempK1)...)
+	k2 := append([]byte(nil), truncateTo32BytesMax(tempK2)...)
+	return k1, k2
+}
 
-	return c1, c2
+// split is Split, also returning the keys the CipherStates were
+// initialized with.  The caller owns (and is responsible for sanitizing)
+// the keys.
+func (ss *SymmetricState) split() (*CipherState, *CipherState, []byte, []byte) {
+	k1, k2 := ss.SplitKeys()
+
+	c1, c2 := newCipherState(ss.cipher, ss.cs.maxMessageSize), newCipherState(ss.cipher, ss.cs.maxMessageSize)
+	c1.InitializeKey(k1)
+	c2.InitializeKey(k2)
+
+	return c1, c2, k1, k2
 }
 
 // CipherState returns the SymmetricState's encapsualted CipherState.

@@ -30,6 +30,7 @@
 package nyquist
 
 import (
+	"bytes"
 	"crypto/rand"
 	"errors"
 	"testing"
@@ -318,4 +319,56 @@ func testHandshakeStateMissingS(t *testing.T) {
 	dst, err := aliceHs.WriteMessage(nil, nil)
 	require.Equal(errMissingS, err, "aliceHs.WriteMessage()")
 	require.Nil(dst, "aliceHs.WriteMessage()")
+}
+
+func TestHandshakeHashAccessor(t *testing.T) {
+	protocol, err := NewProtocol("Noise_XX_25519_ChaChaPoly_BLAKE2s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	newSide := func(initiator bool) *HandshakeState {
+		kp, err := protocol.DH.GenerateKeypair(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hs, err := NewHandshake(&HandshakeConfig{
+			Protocol:    protocol,
+			DH:          &DHConfig{LocalStatic: kp},
+			IsInitiator: initiator,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return hs
+	}
+	alice, bob := newSide(true), newSide(false)
+
+	msg, err := alice.WriteMessage(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = bob.ReadMessage(nil, msg); err != nil {
+		t.Fatal(err)
+	}
+	h := alice.HandshakeHash()
+	if !bytes.Equal(h, bob.HandshakeHash()) {
+		t.Fatal("mid-handshake hashes differ")
+	}
+	h[0] ^= 0xff
+	if bytes.Equal(h, alice.HandshakeHash()) {
+		t.Fatal("HandshakeHash must return a copy")
+	}
+
+	for _, step := range []struct{ from, to *HandshakeState }{{bob, alice}, {alice, bob}} {
+		msg, err = step.from.WriteMessage(nil, nil)
+		if err != nil && err != ErrDone {
+			t.Fatal(err)
+		}
+		if _, err = step.to.ReadMessage(nil, msg); err != nil && err != ErrDone {
+			t.Fatal(err)
+		}
+	}
+	if !bytes.Equal(alice.HandshakeHash(), alice.GetStatus().HandshakeHash) {
+		t.Fatal("final HandshakeHash differs from status")
+	}
 }

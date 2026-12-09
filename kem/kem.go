@@ -46,6 +46,40 @@ var (
 	ErrMalformedCiphertext = errors.New("nyquist/kem: malformed ciphertext")
 )
 
+// DeterministicEncapsulator is the optional interface a hpqc kem.Scheme
+// may implement to encapsulate with caller-supplied randomness.  When the
+// scheme used by a handshake implements it, Enc draws the seed from the
+// handshake's SEEC GenRand, which makes KEM handshake transcripts a pure
+// function of the configured entropy source (for reproducible test
+// vectors, and so that the entropy hardening of a SEEC GenRand also
+// covers encapsulation).
+//
+// Note: As of hpqc v0.0.78 only the standalone sntrup4591761 scheme
+// implements this usefully; the NIKE adapter's method is a stub that
+// panics with "not implemented" (see encDeterministic), and the hybrid
+// combiner does not implement it at all, so the hybrid schemes
+// (e.g. Kyber768-X25519, MLKEM768-X25519) still encapsulate with hpqc's
+// own randomness and their pqXX transcripts are not reproducible.  A
+// parallel hpqc change adding it to the adapter and the combiner is
+// being prepared.
+type DeterministicEncapsulator interface {
+	// EncapsulateDeterministically generates a shared key ss for the
+	// public key, deterministically from seed, and encapsulates it into
+	// a ciphertext ct.
+	EncapsulateDeterministically(pk kem.PublicKey, seed []byte) (ct, ss []byte, err error)
+}
+
+// EncapsulationSeedSizer is the optional interface a DeterministicEncapsulator
+// may implement when its encapsulation seed size differs from the key
+// derivation seed size returned by `kem.Scheme.SeedSize()`.
+type EncapsulationSeedSizer interface {
+	// EncapsulationSeedSize returns the size of the seed consumed by
+	// EncapsulateDeterministically.
+	EncapsulationSeedSize() int
+}
+
+// GenerateKeypair generates a KEM keypair for the scheme, with the
+// derivation seed drawn from genRand.
 func GenerateKeypair(scheme kem.Scheme, genRand seec.GenRand) (kem.PublicKey, kem.PrivateKey) {
 	seed, err := genRand(scheme.SeedSize())
 	if err != nil {
@@ -54,8 +88,34 @@ func GenerateKeypair(scheme kem.Scheme, genRand seec.GenRand) (kem.PublicKey, ke
 	return scheme.DeriveKeyPair(seed)
 }
 
+// Enc encapsulates to pubTo, returning the ciphertext and shared secret.
+//
+// If the public key's scheme implements DeterministicEncapsulator, the
+// encapsulation randomness is drawn from genRand (see
+// DeterministicEncapsulator for the hpqc caveats), otherwise the scheme's
+// randomized Encapsulate is used and genRand is not consulted.
 func Enc(genRand seec.GenRand, pubTo kem.PublicKey) ([]byte, []byte, error) {
-	ct, ss, err := pubTo.Scheme().Encapsulate(pubTo)
+	scheme := pubTo.Scheme()
+	if det, ok := scheme.(DeterministicEncapsulator); ok {
+		seedSize := scheme.SeedSize()
+		if sizer, ok := scheme.(EncapsulationSeedSizer); ok {
+			seedSize = sizer.EncapsulationSeedSize()
+		}
+		seed, err := genRand(seedSize)
+		if err != nil {
+			return nil, nil, fmt.Errorf("nyquist/kem: failed to generate encapsulation seed: %w", err)
+		}
+		ct, ss, supported, err := encDeterministic(det, pubTo, seed)
+		if supported {
+			if err != nil {
+				return nil, nil, fmt.Errorf("nyquist/kem: failed to encapsulate: %w", err)
+			}
+			return ct, ss, nil
+		}
+		// Stub implementation, fall through to the randomized path.
+	}
+
+	ct, ss, err := scheme.Encapsulate(pubTo)
 	if err != nil {
 		// Peer-supplied public keys reach this path (the s/rs
 		// tokens of a KEM handshake). The hybrid combiner returns
@@ -67,6 +127,27 @@ func Enc(genRand seec.GenRand, pubTo kem.PublicKey) ([]byte, []byte, error) {
 	return ct, ss, nil
 }
 
+// encDeterministic calls det.EncapsulateDeterministically, reporting
+// `supported == false` if the method turned out to be a stub.
+//
+// hpqc's NIKE-to-KEM adapter (hpqc/kem/adapter) satisfies the interface
+// but its implementation is `panic("not implemented")`, so the type
+// assertion alone can not tell a working implementation from the stub.
+// The stub is caught here and the caller falls back to randomized
+// encapsulation, which is exactly what those schemes did before genRand
+// was honored.  hpqc's working deterministic encapsulators report bad
+// input as errors (kem.ErrSeedSize, kem.ErrTypeMismatch), not panics.
+func encDeterministic(det DeterministicEncapsulator, pubTo kem.PublicKey, seed []byte) (ct, ss []byte, supported bool, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			ct, ss, supported, err = nil, nil, false, nil
+		}
+	}()
+	ct, ss, err = det.EncapsulateDeterministically(pubTo, seed)
+	return ct, ss, true, err
+}
+
+// Dec decapsulates ciphertext with privateKey, returning the shared secret.
 func Dec(privateKey kem.PrivateKey, ciphertext []byte) ([]byte, error) {
 	if len(ciphertext) != privateKey.Scheme().CiphertextSize() {
 		return nil, ErrMalformedCiphertext
